@@ -56,22 +56,15 @@ All dollar figures are **deterministic formulas** — not AI guesses. Auditable 
 ```
 n8n-property-underwriting/
 │
-├── workflows/
-│   ├── WF0 - Orchestrator.json           # Public webhook, chains WF1–WF5
-│   ├── WF1 - Validate & Normalize.json   # Input validation, type coercion, runId
-│   ├── WF2 - Enrich (Census).json        # Geocode → FIPS → ACS enrichment
-│   ├── WF3 - Math Engine.json            # Deterministic underwriting formulas
-│   ├── WF4 - AI Strategy.json            # Gemini structured JSON + fallback
-│   └── WF5 - Notion Writer.json          # Creates Notion deal page
-│
-├── scripts/
-│   ├── google-form-apps-script.js        # Google Form → webhook bridge
-│   └── build_word_doc.py                 # Doc generation utility
-│
-├── docs/
-│   └── README.md                         # Full build guide + troubleshooting
-│
-└── code-nodes-explained.md               # JavaScript for every Code node with rationale
+├── WF0 - Orchestrator.json           # Public webhook, chains WF1–WF5
+├── WF1 - Validate & Normalize.json   # Input validation, type coercion, runId
+├── WF2 - Enrich (Census).json        # Geocode → FIPS → ACS enrichment
+├── WF3 - Math Engine.json            # Deterministic underwriting formulas
+├── WF4 - AI Strategy.json            # Gemini structured JSON + fallback
+├── WF5 - Notion Writer.json          # Creates Notion deal page
+├── google-form-apps-script.js        # Google Form → webhook bridge
+├── build_word_doc.py                 # Doc generation utility
+└── code-nodes-explained.md           # JavaScript for every Code node with rationale
 ```
 
 ---
@@ -201,8 +194,8 @@ Invoke-RestMethod -Uri "http://localhost:5678/webhook-test/lead-intake" `
 
 To use a Google Form as the intake UI instead of raw webhooks:
 
-1. Create a Form with matching field names (see `docs/README.md` for the full list)
-2. Open **Extensions → Apps Script** → paste `scripts/google-form-apps-script.js`
+1. Create a Form with matching field names (see `code-nodes-explained.md` for the full list)
+2. Open **Extensions → Apps Script** → paste `google-form-apps-script.js`
 3. Expose n8n publicly with ngrok: `ngrok http 5678`
 4. Set `WEBHOOK_URL` in the script to your ngrok URL
 5. Add trigger: **onFormSubmit → On form submit**
@@ -255,6 +248,5 @@ Full JavaScript for every Code node with line-by-line rationale: `code-nodes-exp
 
 | File | Contents |
 |---|---|
-| `docs/README.md` | Full build guide — API setup, Notion config, testing, troubleshooting |
 | `code-nodes-explained.md` | Every Code node's JavaScript with rationale |
-| `scripts/google-form-apps-script.js` | Google Form → webhook bridge |
+| `google-form-apps-script.js` | Google Form → webhook bridge |
