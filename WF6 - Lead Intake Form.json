@@ -1,0 +1,263 @@
+{
+  "name": "Lead Intake Form",
+  "nodes": [
+    {
+      "id": "f0000001-0000-4000-8000-000000000001",
+      "name": "Lead Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6b1f2d3e-4c5a-4b7d-9e8f-0a1b2c3d4e5f",
+      "parameters": {
+        "formTitle": "Underwrite a property lead",
+        "formDescription": "Enter the seller's lead. In about 15-25 seconds you'll get a deal score, ARV estimate and risk flags, and the deal is filed in Notion with an AI resale strategy.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Street address",
+              "requiredField": true,
+              "placeholder": "4100 Karl Rd"
+            },
+            {
+              "fieldLabel": "City",
+              "requiredField": true,
+              "placeholder": "Columbus"
+            },
+            {
+              "fieldLabel": "State (2 letters)",
+              "requiredField": true,
+              "placeholder": "OH"
+            },
+            {
+              "fieldLabel": "ZIP code",
+              "requiredField": true,
+              "placeholder": "43224"
+            },
+            {
+              "fieldLabel": "Square feet",
+              "fieldType": "number",
+              "requiredField": true,
+              "placeholder": "1300"
+            },
+            {
+              "fieldLabel": "Year built",
+              "fieldType": "number",
+              "requiredField": true,
+              "placeholder": "1990"
+            },
+            {
+              "fieldLabel": "Asking price ($)",
+              "fieldType": "number",
+              "requiredField": true,
+              "placeholder": "65000"
+            },
+            {
+              "fieldLabel": "Condition",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "good"
+                  },
+                  {
+                    "option": "fair"
+                  },
+                  {
+                    "option": "poor"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "Bedrooms",
+              "fieldType": "number",
+              "placeholder": "3"
+            },
+            {
+              "fieldLabel": "Bathrooms",
+              "fieldType": "number",
+              "placeholder": "2"
+            },
+            {
+              "fieldLabel": "Notes",
+              "fieldType": "textarea",
+              "placeholder": "motivated seller"
+            },
+            {
+              "fieldLabel": "If this address is already in the pipeline",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Show me the existing deal"
+                  },
+                  {
+                    "option": "Re-underwrite it anyway"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "path": "lead-intake-form",
+          "buttonLabel": "Underwrite lead",
+          "appendAttribution": false
+        }
+      }
+    },
+    {
+      "id": "f0000001-0000-4000-8000-000000000002",
+      "name": "Map Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Form labels -> the pipeline's lead contract\nconst f = $input.first().json;\nreturn [{ json: {\n  address: f['Street address'],\n  city: f['City'],\n  state: f['State (2 letters)'],\n  zip: String(f['ZIP code'] ?? ''),\n  sqft: f['Square feet'],\n  yearBuilt: f['Year built'],\n  askingPrice: f['Asking price ($)'],\n  condition: f['Condition'],\n  beds: f['Bedrooms'] || null,\n  baths: f['Bathrooms'] || null,\n  notes: f['Notes'] || '',\n  force: f['If this address is already in the pipeline'] === 'Re-underwrite it anyway',\n} }];"
+      }
+    },
+    {
+      "id": "f0000001-0000-4000-8000-000000000003",
+      "name": "Run Pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "leadIntakeAuth01",
+          "name": "Lead intake token"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/lead-intake",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 180000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "f0000001-0000-4000-8000-000000000004",
+      "name": "Format Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Turn the pipeline's JSON reply into a readable result page\nconst NL = String.fromCharCode(10);\nconst r = $input.first().json;\nconst money = v => (v === null || v === undefined || v === '') ? 'n/a' : '$' + Number(v).toLocaleString('en-US');\nlet title, message;\nif (r.status === 'received') {\n  const flags = (r.riskFlags || []).length ? r.riskFlags.join('; ') : 'none';\n  title = 'Deal score ' + r.dealScore + '/100 - ' + r.address;\n  message = [\n    'ARV estimate: ' + money(r.arvEstimate) + ' (' + r.arvConfidence + ' confidence)',\n    'Risk flags: ' + flags,\n    r.savedToNotion ? 'Saved to the Notion Deal Pipeline.' : 'WARNING: could not save to Notion (the underwriting above is still valid).',\n    'Run ID: ' + r.runId,\n  ].join(NL);\n} else if (r.status === 'duplicate') {\n  title = 'Already in the pipeline - ' + r.address;\n  message = [\n    'This lead was underwritten before (run ' + r.existingRunId + ').',\n    'Open it in Notion: ' + r.existingPage,\n    'To run it again, resubmit and choose \"Re-underwrite it anyway\".',\n  ].join(NL);\n} else if (r.status === 'rejected') {\n  title = 'Please fix the lead';\n  message = String(r.error || 'Invalid lead').replace('Validation failed: ', '').split('; ').join(NL);\n} else {\n  title = 'Something went wrong';\n  message = 'The pipeline did not return a result. Check n8n > Executions for details. ' + JSON.stringify(r).slice(0, 300);\n}\nreturn [{ json: { title, message } }];\n"
+      }
+    },
+    {
+      "id": "f0000001-0000-4000-8000-000000000005",
+      "name": "Show Result",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "webhookId": "7c2e3f4a-5d6b-4c8e-8f9a-1b2c3d4e5f60",
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "={{ $json.title }}",
+        "completionMessage": "={{ $json.message }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "f0000001-0000-4000-8000-000000000006",
+      "name": "Note: Form",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -300
+      ],
+      "parameters": {
+        "width": 700,
+        "height": 220,
+        "color": 7,
+        "content": "## Browser form for the same pipeline\nOpen **http://localhost:5678/form/lead-intake-form**\n\nThe form calls the production webhook with the `Lead intake token` credential, so it gets exactly the same validation, dedup and fallbacks as API callers. No logic is duplicated here, only field mapping and a readable result page."
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Lead Form": {
+      "main": [
+        [
+          {
+            "node": "Map Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Fields": {
+      "main": [
+        [
+          {
+            "node": "Run Pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Pipeline": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Result": {
+      "main": [
+        [
+          {
+            "node": "Show Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "a4d0534b-92db-478b-bf4d-0026d3c1c78f",
+  "meta": null,
+  "id": "LeadIntakeForm01",
+  "tags": []
+}

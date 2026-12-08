@@ -111,6 +111,7 @@ The Notion page gets all 13 properties plus a body with **Underwriting Notes** (
 ├── WF3 - Math Engine.json            # Deterministic underwriting + risk flags
 ├── WF4 - AI Strategy.json            # Gemini structured output + template fallback
 ├── WF5 - Notion Writer.json          # Deal page with retries
+├── WF6 - Lead Intake Form.json       # Browser form → same pipeline, readable result page
 ├── docker-compose.yml                # n8n with persistent volume
 ├── demo.ps1                          # Demo / smoke test (all scenarios)
 ├── .env.example                      # Keys you need (copy to .env, never commit)
@@ -170,6 +171,10 @@ Import WF1 → WF5, then WF0 last (**Workflows → Import from file**). In WF0 (
 Sub-workflow triggers must keep these names: WF1/WF2 `Lead In`, WF3/WF4 `Math In`, WF5 `Deal In`.
 
 ### 6. Test
+
+**In the browser (no terminal):** import and publish `WF6 - Lead Intake Form.json` (select the `Lead intake token` credential on its `Run Pipeline` node), then open **http://localhost:5678/form/lead-intake-form**, fill in the lead and click **Underwrite lead**. The result page shows the deal score, ARV, confidence and risk flags, or the duplicate link, or what to fix. The form calls the same token-protected webhook, so it gets identical validation, dedup and fallbacks.
+
+**From PowerShell:**
 
 ```powershell
 .\demo.ps1
