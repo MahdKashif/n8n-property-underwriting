@@ -1,220 +1,215 @@
 # 🏠 n8n Property Underwriting Pipeline
 
-An end-to-end automated underwriting system for real estate leads — built entirely in **n8n**. A property lead arrives via webhook or Google Form, gets validated, enriched with live US Census data, run through deterministic investment math, handed to Gemini AI for a resale strategy, and filed as a Notion deal page — all without a single manual step.
+**A real-estate lead goes in; about 15 seconds later an underwritten deal with an AI resale strategy is filed in Notion, with no manual steps.**
 
-> **Stack:** n8n · US Census ACS · Gemini 2.5 Flash · Notion · Google Forms
+Real-estate wholesalers get a stream of seller leads and have to decide quickly which ones are worth an offer. Doing that by hand means looking up the neighbourhood, estimating repairs, running the 70% rule and writing a pitch for investor buyers. This pipeline does all of it automatically and files the result in a Notion deal board.
 
----
-
-## 🧠 What It Does
-
-```
-Webhook / Google Form
-        │
-        ▼
-  WF1 — Validate & Normalize      ← Rejects bad data early, assigns runId
-        │
-        ▼
-  WF2 — Enrich (Census ACS)       ← Geocodes address → pulls median home value,
-        │                            income, population from free Census API
-        ▼
-  WF3 — Math Engine               ← Repair estimate, ARV, MAO (70% rule),
-        │                            assignment offer, mortgage, deal score
-        ▼
-  WF4 — AI Strategy (Gemini)      ← Structured JSON resale strategy
-        │                            with template fallback if AI fails
-        ▼
-  WF5 — Notion Writer             ← Creates Deal Pipeline page with
-        │                            all numbers + full strategy body
-        ▼
-  WF0 — Orchestrator              ← Returns JSON confirmation:
-                                     runId, dealScore, ARV, confidence
-```
-
-Bad data is rejected at WF1. API failures degrade gracefully. No manual steps.
+> **Stack:** n8n · US Census Geocoder + ACS · Gemini 3.5 Flash-Lite (structured output) · Notion · Docker · Google Forms (optional intake)
 
 ---
 
-## 📐 Underwriting Math (WF3)
+## 🧭 Architecture
 
-All dollar figures are **deterministic formulas** — not AI guesses. Auditable and reproducible.
+```mermaid
+flowchart LR
+    A[Webhook<br/>header-token auth] --> B[WF1 Validate<br/>& Normalize]
+    B -- invalid --> R1[[400 rejected<br/>+ reasons]]
+    B --> C{Duplicate?<br/>Notion lookup}
+    C -- yes --> R2[[200 duplicate<br/>+ existing page]]
+    C -- no / lookup failed --> D[WF2 Enrich<br/>Census geocode + ACS]
+    D --> E[WF3 Math Engine<br/>deterministic]
+    E --> F[WF4 AI Strategy<br/>Gemini, structured JSON]
+    F --> G[WF5 Notion Writer<br/>retry ×3]
+    G --> R3[[200 received<br/>scores + risk flags<br/>+ savedToNotion]]
+
+    D -. geocoder down / no match .-> D2[Enrichment Fallback]
+    D -. ACS error / bad key .-> D3[ACS Fallback]
+    F -. AI error / bad JSON .-> F2[Template strategy]
+    G -. Notion down .-> G2[savedToNotion: false]
+```
+
+WF0 (Orchestrator) owns the webhook and chains WF1 to WF5 as sub-workflows. Each stage can be run, tested and replaced on its own.
+
+---
+
+## 🧠 Design decisions
+
+| Decision | Why |
+|---|---|
+| **AI writes words, never numbers** | All money math (ARV, repairs, MAO, mortgage, score) is deterministic JavaScript in WF3. Gemini only writes the buyer strategy, and is given the risk flags and told not to invent figures. Offers must be auditable and reproducible. |
+| **ARV never uses the asking price** | An earlier version averaged in `asking × 1.15`, so a higher asking price raised *our* max offer. ARV now comes from Census market data only. |
+| **Only a High-confidence ARV can score above 70** | An unverified valuation should never produce a "buy" signal. It is better to miss a deal than to overpay. |
+| **Outlier flag at 3× (tract median ÷ asking)** | Real wholesale buys run at about 50–65% of ARV, so 2× would flag good deals. Above 3×, the house is usually not typical for its tract (e.g. a small 1925 house in an expensive downtown tract) and needs real comps. |
+| **Cheap checks before paid calls** | Validation and the duplicate check run before any Census or Gemini call. Duplicates return in about 1 s and use no quota. |
+| **Every external dependency degrades, none blocks** | Each failure path emits the same data shape, so later stages never branch on what went wrong; they read `enrichmentConfidence`, `riskFlags` and `strategySource`. |
+| **Notion failure never loses the result** | The caller always gets the underwriting. `savedToNotion` says whether persistence succeeded. |
+| **Secrets live in n8n credentials, not workflow JSON** | The exported workflows in this repo contain no keys. The Gemini key goes in a header (`x-goog-api-key`), not the URL, so it never appears in logs. |
+| **Webhook requires a token** | Without it, anyone with the URL could fill your CRM and spend your AI quota. |
+
+---
+
+## 🛡️ Failure handling (each path tested live)
+
+| Failure | Behaviour |
+|---|---|
+| Invalid lead | `400 {"status":"rejected","error":"Validation failed: state must be a 2-letter code; ..."}`, no API calls made |
+| Missing or wrong token | `403` |
+| Duplicate lead (same Address + City/State) | `200 {"status":"duplicate","existingRunId":...,"existingPage":...}`; send `"force": true` to re-underwrite |
+| Duplicate lookup fails (Notion down) | Lead is processed anyway; dedup never blocks intake |
+| Census geocoder down or address not found | Enrichment Fallback: form data only, ARV confidence `Low`, risk flag added |
+| ACS error or invalid Census key (returns HTML with 200) | ACS Fallback / HTML detection: confidence `Low` |
+| Gemini error, rate limit or malformed JSON | Retries, then a deterministic template strategy (`Strategy source: fallback-template`) |
+| Notion write fails | Retries ×3, then `200` with full underwriting and `savedToNotion: false` |
+
+---
+
+## 📐 Underwriting math (WF3)
 
 | Metric | Formula |
 |---|---|
-| Repair Estimate | $/sqft by condition (good: $15, fair: $35, poor: $65) + age bump × sqft |
-| ARV Estimate | Average of Census regional median and askingPrice × 1.15 |
-| ARV Confidence | High / Medium / Low based on Census data quality |
-| Max Offer (MAO) | ARV × 70% − Repair Estimate |
-| Assignment Offer | MAO − $10,000 wholesaler fee |
-| Monthly P&I | 20% down, 7% rate, 30-year mortgage |
-| Deal Score | 0–100 based on MAO vs asking price spread |
+| Repair estimate | $/sqft by condition (good $15, fair $35, poor $65) + age bump (+$4/8/15 past 15/30/50 yrs) × sqft |
+| ARV estimate | Census ACS 5-year median home value for the property's tract. No market data: asking × 1.15, confidence `Low` |
+| ARV confidence | `High` (live tract data) / `Medium` (outlier: median > 3× asking) / `Low` (no market data) |
+| Max offer (MAO) | ARV × 70% − repairs, floored at 0 |
+| Assignment offer | MAO − $10,000 wholesale fee |
+| Monthly P&I | 20% down, 7%, 30 years, on the acquisition price |
+| Deal score | 50 + (MAO − asking) / asking × 120, clamped 0–100. `Low` × 0.8; non-`High` capped at 70 |
+
+Every deal stores `arvBasis`, `riskFlags` and the full `assumptions` object, and they appear in the Notion page under **Underwriting Notes**.
 
 ---
 
-## 🗂️ Repository Structure
+## ▶️ Example
+
+```powershell
+.\demo.ps1          # new lead, invalid lead, duplicate, missing token
+```
+
+```json
+{
+  "status": "received",
+  "runId": "3456-kohr-blvd-43224-2026-12-08t13-47-37-590z",
+  "address": "3456 Kohr Blvd",
+  "dealScore": "78",
+  "arvEstimate": "148600",
+  "arvConfidence": "High",
+  "riskFlags": [],
+  "savedToNotion": true
+}
+```
+
+The Notion page gets all 13 properties plus a body with **Underwriting Notes** (ARV basis, risk flags, assumptions, strategy source), **Marketing Summary**, **Target Buyers**, **Asset Highlights** and **Negotiation Points**.
+
+---
+
+## 🗂️ Repository
 
 ```
-n8n-property-underwriting/
-│
-├── WF0 - Orchestrator.json           # Public webhook, chains WF1–WF5
-├── WF1 - Validate & Normalize.json   # Input validation, type coercion, runId
-├── WF2 - Enrich (Census).json        # Geocode → FIPS → ACS enrichment
-├── WF3 - Math Engine.json            # Deterministic underwriting formulas
-├── WF4 - AI Strategy.json            # Gemini structured JSON + fallback
-├── WF5 - Notion Writer.json          # Creates Notion deal page
-├── google-form-apps-script.js        # Google Form → webhook bridge
-├── build_word_doc.py                 # Doc generation utility
-└── code-nodes-explained.md           # JavaScript for every Code node with rationale
+├── WF0 - Orchestrator.json           # Webhook (token auth), dedup, chains WF1–WF5, responses
+├── WF1 - Validate & Normalize.json   # Validation, type coercion, runId
+├── WF2 - Enrich (Census).json        # Geocode → FIPS → ACS, three same-shape exits
+├── WF3 - Math Engine.json            # Deterministic underwriting + risk flags
+├── WF4 - AI Strategy.json            # Gemini structured output + template fallback
+├── WF5 - Notion Writer.json          # Deal page with retries
+├── docker-compose.yml                # n8n with persistent volume
+├── demo.ps1                          # Demo / smoke test (all scenarios)
+├── .env.example                      # Keys you need (copy to .env, never commit)
+├── google-form-apps-script.js        # Optional Google Form → webhook bridge
+├── code-nodes-explained.md           # Every Code node, with rationale
+└── build_word_doc.py                 # Generates a Word write-up of the project
 ```
 
 ---
 
 ## 🚀 Setup
 
-### 1. Run n8n via Docker
+### 1. Run n8n
 
 ```bash
-docker run -d --name n8n \
-  -p 5678:5678 \
-  -v n8n_data:/home/node/.n8n \
-  n8nio/n8n
+docker compose up -d        # http://localhost:5678, then complete owner setup
 ```
 
-Open `http://localhost:5678` and complete first-time setup.
+### 2. Get keys (all free)
 
-### 2. Get API Keys
-
-| Service | Cost | Link |
+| Service | Where | Notes |
 |---|---|---|
-| US Census | Free | [api.census.gov/data/key_signup.html](https://api.census.gov/data/key_signup.html) |
-| Gemini 2.5 Flash | Free tier | [aistudio.google.com](https://aistudio.google.com) |
-| Notion | Free | [notion.so/my-integrations](https://www.notion.so/my-integrations) |
+| US Census | [api.census.gov/data/key_signup.html](https://api.census.gov/data/key_signup.html) | Click the **activation link** in the email, or the key is rejected |
+| Gemini | [aistudio.google.com](https://aistudio.google.com) | |
+| Notion | [notion.so/my-integrations](https://www.notion.so/my-integrations) | Enable **Read**, **Insert** and **Update content** |
+| Webhook token | any random string | e.g. `openssl rand -hex 24` |
 
-> ⚠️ Never commit API keys. Add them in n8n's credential manager or as environment variables.
+Copy `.env.example` to `.env` and fill it in (`.env` is gitignored).
 
-### 3. Import Workflows
+### 3. Create four n8n credentials
 
-In n8n: **Workflows → Import from file** — import in this order:
+| Credential name | Type | Field name | Value |
+|---|---|---|---|
+| `Census API key` | Query Auth | `key` | Census key |
+| `Gemini API key` | Header Auth | `x-goog-api-key` | Gemini key |
+| `Lead intake token` | Header Auth | `x-webhook-secret` | your webhook token |
+| `Notion account` | Notion API | — | Notion integration token |
 
-1. `WF1 - Validate & Normalize.json`
-2. `WF2 - Enrich (Census).json`
-3. `WF3 - Math Engine.json`
-4. `WF4 - AI Strategy.json`
-5. `WF5 - Notion Writer.json`
-6. `WF0 - Orchestrator.json` ← last
+### 4. Notion database
 
-### 4. Replace API Key Placeholders
-
-| Workflow | Placeholder | Location |
-|---|---|---|
-| WF2 | `YOUR_CENSUS_API_KEY` | ACS HTTP node → `key` query param |
-| WF4 | `YOUR_GEMINI_API_KEY` | Gemini HTTP node → `key` query param |
-| WF5 | — | Select your Notion credential + Deal Pipeline DB |
-
-### 5. Name the Sub-workflow Triggers
-
-| Workflow | Trigger name |
-|---|---|
-| WF1 | `Lead In` |
-| WF2 | `Lead In` |
-| WF3 | `Math In` |
-| WF4 | `Math In` ← exact, WF4 references this by name |
-| WF5 | `Deal In` |
-
-### 6. Set Up Notion
-
-Create a **Deal Pipeline** database with these properties:
+Create a **Deal Pipeline** database and connect your integration to it (**⋯ → Connections**):
 
 | Property | Type |
 |---|---|
 | Address | Title |
 | City/State | Text |
-| Asking Price | Number |
-| ARV Estimate | Number |
+| Asking Price, ARV Estimate, Repair Estimate, Est. Monthly Payment, Max Offer (MAO), Assignment Offer, Deal Score | Number |
 | ARV Confidence | Select (High / Medium / Low) |
-| Repair Estimate | Number |
-| Est. Monthly Payment | Number |
-| Max Offer (MAO) | Number |
-| Assignment Offer | Number |
-| Deal Score | Number |
 | Status | Select (New / Reviewed / Rejected) |
 | Run ID | Text |
 | Created | Date |
 
-Then connect your Notion integration: database → **⋯ menu → Connections → Connect to** → select your integration.
+### 5. Import and publish
 
-### 7. Publish and Test
+Import WF1 → WF5, then WF0 last (**Workflows → Import from file**). In WF0 (`Find Duplicate`) and WF5 (`Create Deal Page`), select your Notion credential and Deal Pipeline database. Check the credentials on `Webhook`, `ACS` and `Gemini Strategy`. Publish WF1–WF5, then WF0.
 
-Publish WF1–WF5 first, then WF0. Test with:
+Sub-workflow triggers must keep these names: WF1/WF2 `Lead In`, WF3/WF4 `Math In`, WF5 `Deal In`.
+
+### 6. Test
 
 ```powershell
-$body = @{
-  address = "120 Maple Ave"; city = "Columbus"; state = "OH"; zip = "43004"
-  beds = 3; baths = 2; sqft = 1500; yearBuilt = 2006
-  askingPrice = 120000; condition = "good"; notes = "motivated seller"
-} | ConvertTo-Json
-
-Invoke-RestMethod -Uri "http://localhost:5678/webhook-test/lead-intake" `
-  -Method Post -ContentType "application/json" -Body $body
+.\demo.ps1
 ```
 
-**Expected response:**
-```json
-{
-  "status": "received",
-  "runId": "120-maple-ave-43004-2026-06-16t18-03-55z",
-  "address": "120 Maple Ave",
-  "dealScore": "72",
-  "arvEstimate": "225900",
-  "arvConfidence": "High"
-}
+or by hand:
+
+```powershell
+$body = @{ address="120 Maple Ave"; city="Columbus"; state="OH"; zip="43004"; beds=3; baths=2;
+           sqft=1500; yearBuilt=2006; askingPrice=120000; condition="good"; notes="motivated seller" } | ConvertTo-Json
+Invoke-RestMethod http://localhost:5678/webhook/lead-intake -Method Post -ContentType application/json `
+  -Headers @{ "x-webhook-secret" = "<your token>" } -Body $body
 ```
 
 ---
 
-## 📋 Lead Data Contract
+## 📋 Lead data contract
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | address | string | ✅ | Street address |
 | city | string | ✅ | |
-| state | string | ✅ | 2-letter code only (`OH`, not `Ohio`) |
+| state | string | ✅ | 2-letter code (`OH`, not `Ohio`) |
 | zip | string | ✅ | 5 digits |
 | sqft | number | ✅ | Positive |
 | yearBuilt | number | ✅ | 1800–2100 |
-| askingPrice | number | ✅ | Positive; `"$250,000"` is auto-coerced by WF1 |
-| beds | number | ❌ | |
-| baths | number | ❌ | |
-| condition | string | ❌ | `good` / `fair` / `poor` |
-| notes | string | ❌ | Free text |
+| askingPrice | number | ✅ | Positive; `"$250,000"` is coerced |
+| beds, baths | number | ❌ | |
+| condition | string | ❌ | `good` / `fair` / `poor` (missing: assumes fair + risk flag) |
+| notes | string | ❌ | |
+| force | boolean | ❌ | `true` skips the duplicate check |
 
 ---
 
-## 🔌 Google Form Integration (Optional)
+## 🔌 Google Form intake (optional)
 
-To use a Google Form as the intake UI instead of raw webhooks:
-
-1. Create a Form with matching field names (see `code-nodes-explained.md` for the full list)
-2. Open **Extensions → Apps Script** → paste `google-form-apps-script.js`
-3. Expose n8n publicly with ngrok: `ngrok http 5678`
-4. Set `WEBHOOK_URL` in the script to your ngrok URL
-5. Add trigger: **onFormSubmit → On form submit**
-
----
-
-## 🧩 Why Code Nodes?
-
-Most n8n logic lives in built-in nodes (HTTP, IF, Set, Notion). Code nodes handle the five things that need real JavaScript:
-
-| Problem | Why Code |
-|---|---|
-| Multi-field validation | One node to check, coerce, and throw a clear error |
-| Census API parsing | Nested JSON + sentinel values (`-666666666`) need safe traversal |
-| Deterministic investment math | ARV, MAO, mortgage, deal score need formulas and conditionals |
-| AI fallback | Gemini can fail — Code guarantees a usable strategy object every time |
-| Consistent output shape | WF2's 3 exit paths must all emit identical field names so WF3 never needs to branch |
-
-Full JavaScript for every Code node with line-by-line rationale: `code-nodes-explained.md`
+1. Create a Form with matching field titles (see `google-form-apps-script.js`)
+2. **Extensions → Apps Script**: paste the script, then set `WEBHOOK_URL` and `SECRET` (your webhook token)
+3. Expose n8n: `ngrok http 5678`
+4. Add trigger **onFormSubmit → On form submit**
 
 ---
 
@@ -222,31 +217,23 @@ Full JavaScript for every Code node with line-by-line rationale: `code-nodes-exp
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `state must be 2-letter code` | Google Form title mismatch | Fix `getState()` aliases in Apps Script |
-| `askingPrice must be positive` | Form title mismatch | Match exact title `Asking price` |
-| Referenced node doesn't exist | Trigger not named `Math In` | Rename trigger in WF3/WF4 |
-| Empty webhook response | Respond reads WF5 output (Notion page) | Build Response node should reference `Call WF4` |
-| `.join is not a function` | Missing strategy arrays from Gemini | Guard with `?? []` in Parse Strategy node |
-| ACS returns HTML junk | Bad Census key (API returns 200 + HTML) | Shape Enrichment detects HTML and falls back automatically |
-| `object not found` in Notion | Integration not connected to database | Connect via DB → ⋯ → Connections |
-| Trigger names reset | Changed "Accept all data" setting | Re-rename triggers after changing this setting |
-| ngrok 404 | ngrok URL changed on restart | Update `WEBHOOK_URL` in Apps Script |
+| `403` on the webhook | Missing or wrong `x-webhook-secret` header | Match the `Lead intake token` credential |
+| Production webhook `404 not registered` | WF0 not published | Publish WF0; after CLI changes, `docker restart n8n` |
+| Referenced node doesn't exist | Trigger renamed | Restore the trigger names above |
+| Census returns an "Invalid Key" page | Key not activated | Click the activation link in the signup email |
+| Notion `object_not_found` | Integration not connected to the database | Database → ⋯ → Connections |
+| Notion `403 restricted_resource` | Integration lacks Insert content | my-integrations → Capabilities |
+| Gemini `model ... no longer available` | Model retired | Update the model in `Gemini Strategy`'s URL |
+| `state must be 2-letter code` from the Form | Form title mismatch | Fix `getState()` aliases in Apps Script |
 
 ---
 
-## ⚠️ Known Limitations
+## ⚠️ Known limitations and next steps
 
-- No deduplication — resubmitting the same address creates duplicate Notion pages
-- ARV uses Census regional median, not live MLS comps
-- ngrok required for Google Form demo (not suitable for production)
-- No error-handler workflow — failed runs need manual inspection in n8n
-- `dealScore` is returned as a string in the webhook response (cosmetic only)
-
----
-
-## 📄 Documentation
-
-| File | Contents |
+| Limitation | Next step |
 |---|---|
-| `code-nodes-explained.md` | Every Code node's JavaScript with rationale |
-| `google-form-apps-script.js` | Google Form → webhook bridge |
+| ARV is a **tract-median proxy**, not sold comps; flagged when it looks unreliable, but still an estimate | Add a comps/AVM API (e.g. RentCast, ATTOM) as the primary ARV source, with Census as the fallback |
+| The caller waits about 10–25 s (synchronous) | Return `202` after validation and dedup, and process asynchronously |
+| Dedup is exact-text (`Maple Ave` ≠ `Maple Avenue`) and not race-safe | Key on the geocoder's standardized `matchedAddress` |
+| Failed runs are visible only in n8n's execution list | n8n error workflow → Slack/email alert |
+| Assumptions (7% rate, $10k fee) are hard-coded in WF3 | Move to a config source |

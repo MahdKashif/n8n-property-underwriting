@@ -1,23 +1,17 @@
 {
-  "name": "WF#4 - AI Strategy",
+  "name": "WF4 - AI Strategy",
   "nodes": [
     {
       "parameters": {
         "method": "POST",
-        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-        "sendQuery": true,
-        "queryParameters": {
-          "parameters": [
-            {
-              "name": "key",
-              "value": "YOUR_GEMINI_API_KEY"
-            }
-          ]
-        },
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "sendQuery": false,
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"contents\": [\n    { \"parts\": [ { \"text\": \"You are a real estate wholesaling analyst. Using the property and market data, produce a resale strategy for assigning this contract to investor buyers. Property: {{ $json.oneLineAddress }}, {{ $json.beds }} bed / {{ $json.baths }} bath, {{ $json.sqft }} sqft, built {{ $json.yearBuilt }}, condition {{ $json.condition }}. Asking ${{ $json.askingPrice }}. Estimated ARV ${{ $json.arvEstimate }} (confidence {{ $json.arvConfidence }}). Repair estimate ${{ $json.repairEstimate }}. Max offer ${{ $json.maxOffer }}. Assignment offer ${{ $json.assignmentOffer }}. Area: {{ $json.regionName }}, median income ${{ $json.medianIncome }}.\" } ] }\n  ],\n  \"generationConfig\": {\n    \"responseMimeType\": \"application/json\",\n    \"responseSchema\": {\n      \"type\": \"OBJECT\",\n      \"properties\": {\n        \"targetBuyerCriteria\": { \"type\": \"ARRAY\", \"items\": { \"type\": \"STRING\" } },\n        \"assetHighlights\": { \"type\": \"ARRAY\", \"items\": { \"type\": \"STRING\" } },\n        \"negotiationTalkingPoints\": { \"type\": \"ARRAY\", \"items\": { \"type\": \"STRING\" } },\n        \"marketingSummary\": { \"type\": \"STRING\" }\n      },\n      \"required\": [\"targetBuyerCriteria\", \"assetHighlights\", \"negotiationTalkingPoints\", \"marketingSummary\"]\n    }\n  }\n}",
-        "options": {}
+        "jsonBody": "={\n  \"contents\": [\n    { \"parts\": [ { \"text\": \"You are a real estate wholesaling analyst. Using the property and market data, produce a resale strategy for assigning this contract to investor buyers. Property: {{ $json.oneLineAddress }}, {{ $json.beds }} bed / {{ $json.baths }} bath, {{ $json.sqft }} sqft, built {{ $json.yearBuilt }}, condition {{ $json.condition }}. Asking ${{ $json.askingPrice }}. Estimated ARV ${{ $json.arvEstimate }} (confidence {{ $json.arvConfidence }}). Repair estimate ${{ $json.repairEstimate }}. Max offer ${{ $json.maxOffer }}. Assignment offer ${{ $json.assignmentOffer }}. Area: {{ $json.regionName }}, median income ${{ $json.medianIncome }}. ARV basis: {{ $json.arvBasis }}. Risk flags: {{ ($json.riskFlags || []).join('; ') || 'none' }}. Use only the figures given here; do not invent numbers. If risk flags exist, reflect them honestly in the negotiation points.\" } ] }\n  ],\n  \"generationConfig\": {\n    \"responseMimeType\": \"application/json\",\n    \"responseSchema\": {\n      \"type\": \"OBJECT\",\n      \"properties\": {\n        \"targetBuyerCriteria\": { \"type\": \"ARRAY\", \"items\": { \"type\": \"STRING\" } },\n        \"assetHighlights\": { \"type\": \"ARRAY\", \"items\": { \"type\": \"STRING\" } },\n        \"negotiationTalkingPoints\": { \"type\": \"ARRAY\", \"items\": { \"type\": \"STRING\" } },\n        \"marketingSummary\": { \"type\": \"STRING\" }\n      },\n      \"required\": [\"targetBuyerCriteria\", \"assetHighlights\", \"negotiationTalkingPoints\", \"marketingSummary\"]\n    }\n  }\n}",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.4,
@@ -26,9 +20,15 @@
         -144
       ],
       "id": "a7f762f3-8796-4c18-a3ae-f9a8470de28a",
-      "name": "HTTP Request",
+      "name": "Gemini Strategy",
       "retryOnFail": true,
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "geminiKeyAuth001",
+          "name": "Gemini API key"
+        }
+      }
     },
     {
       "parameters": {
@@ -55,11 +55,27 @@
       ],
       "id": "fc9a0346-2735-4b43-bc1c-5457e04d089d",
       "name": "Math In"
+    },
+    {
+      "parameters": {
+        "content": "## AI writes words, not numbers\n- Structured output via `responseSchema`\n- Model gets risk flags and is told not to invent figures\n- Bad JSON / outage / rate limit → deterministic template strategy",
+        "width": 560,
+        "height": 200,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -200,
+        -420
+      ],
+      "id": "5e1c0a00-0000-4000-8000-000000000005",
+      "name": "Note: AI"
     }
   ],
   "pinData": {},
   "connections": {
-    "HTTP Request": {
+    "Gemini Strategy": {
       "main": [
         [
           {
@@ -75,7 +91,7 @@
       "main": [
         [
           {
-            "node": "HTTP Request",
+            "node": "Gemini Strategy",
             "type": "main",
             "index": 0
           }
@@ -88,7 +104,7 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "f703938a-903e-469b-91b4-a9a8dc8c859f",
+  "versionId": "4b6642db-f713-43da-88f2-6f6d50d57bb8",
   "meta": {
     "instanceId": "e39104d870cd5e804818004105f111ac13a666821137b622260ccc9b3d211ffb"
   },

@@ -4,19 +4,26 @@
     {
       "parameters": {
         "httpMethod": "POST",
-        "path": "663112fb-344e-402d-b99e-9a4af52e2ee4",
+        "path": "lead-intake",
         "responseMode": "responseNode",
-        "options": {}
+        "options": {},
+        "authentication": "headerAuth"
       },
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2.1,
       "position": [
         0,
-        -16
+        0
       ],
       "id": "bbc3b660-9cef-4cf4-a437-ef82770b222c",
       "name": "Webhook",
-      "webhookId": "663112fb-344e-402d-b99e-9a4af52e2ee4"
+      "webhookId": "lead-intake",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "leadIntakeAuth01",
+          "name": "Lead intake token"
+        }
+      }
     },
     {
       "parameters": {
@@ -25,11 +32,11 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
       "position": [
-        1568,
-        -16
+        2200,
+        0
       ],
       "id": "a3161166-c521-4fe0-b4d4-11c1645c1cdc",
-      "name": "Respond to Webhook"
+      "name": "Respond Received"
     },
     {
       "parameters": {
@@ -38,7 +45,7 @@
           "value": "rDEyN3NbvRzTVBig",
           "mode": "list",
           "cachedResultUrl": "/workflow/rDEyN3NbvRzTVBig",
-          "cachedResultName": "WF#2 - Enrich (Census)"
+          "cachedResultName": "WF2 - Enrich (Census)"
         },
         "workflowInputs": {
           "mappingMode": "defineBelow",
@@ -53,8 +60,8 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.3,
       "position": [
-        448,
-        -16
+        1100,
+        0
       ],
       "id": "b9357521-189e-4b21-a36f-8a770c81aabe",
       "name": "Call WF2"
@@ -64,8 +71,9 @@
         "workflowId": {
           "__rl": true,
           "value": "mTmaIroNXtTWHO6v",
-          "mode": "id",
-          "cachedResultUrl": "/workflow/mTmaIroNXtTWHO6v"
+          "mode": "list",
+          "cachedResultUrl": "/workflow/mTmaIroNXtTWHO6v",
+          "cachedResultName": "WF1 - Validate & Normalize"
         },
         "workflowInputs": {
           "mappingMode": "defineBelow",
@@ -80,11 +88,12 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.3,
       "position": [
-        224,
-        -16
+        220,
+        0
       ],
       "id": "7eccf3c4-189c-4f5d-bc6b-89234f464545",
-      "name": "Call WF1"
+      "name": "Call WF1",
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
@@ -93,7 +102,7 @@
           "value": "7NVIG8uEOgyDU6XE",
           "mode": "list",
           "cachedResultUrl": "/workflow/7NVIG8uEOgyDU6XE",
-          "cachedResultName": "WF#3 - Math Engine"
+          "cachedResultName": "WF3 - Math Engine"
         },
         "workflowInputs": {
           "mappingMode": "defineBelow",
@@ -108,8 +117,8 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.3,
       "position": [
-        672,
-        -16
+        1320,
+        0
       ],
       "id": "3ee8ed86-b358-4789-a031-f1657ed5a786",
       "name": "Call WF3"
@@ -121,7 +130,7 @@
           "value": "SX358337V0pOV23m",
           "mode": "list",
           "cachedResultUrl": "/workflow/SX358337V0pOV23m",
-          "cachedResultName": "WF#4 - AI Strategy"
+          "cachedResultName": "WF4 - AI Strategy"
         },
         "workflowInputs": {
           "mappingMode": "defineBelow",
@@ -136,8 +145,8 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.3,
       "position": [
-        896,
-        -16
+        1540,
+        0
       ],
       "id": "f23b036d-4201-4e95-a404-194573d078bc",
       "name": "Call WF4"
@@ -149,7 +158,7 @@
           "value": "u8ifhtQKkG5XowoA",
           "mode": "list",
           "cachedResultUrl": "/workflow/u8ifhtQKkG5XowoA",
-          "cachedResultName": "WF#5 - Notion Writer"
+          "cachedResultName": "WF5 - Notion Writer"
         },
         "workflowInputs": {
           "mappingMode": "defineBelow",
@@ -164,11 +173,12 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.3,
       "position": [
-        1120,
-        -16
+        1760,
+        0
       ],
       "id": "50795487-fb43-49d8-a97d-edb2c969a71e",
-      "name": "Call WF5"
+      "name": "Call WF5",
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
@@ -209,6 +219,18 @@
               "name": "arvConfidence",
               "value": "={{ $('Call WF4').item.json.arvConfidence }}",
               "type": "string"
+            },
+            {
+              "id": "a1b2c3d4-0000-4000-8000-000000000002",
+              "name": "riskFlags",
+              "value": "={{ $('Call WF4').item.json.riskFlags }}",
+              "type": "array"
+            },
+            {
+              "id": "a1b2c3d4-0000-4000-8000-000000000001",
+              "name": "savedToNotion",
+              "value": "={{ !!$json.id && !$json.error }}",
+              "type": "boolean"
             }
           ]
         },
@@ -217,11 +239,170 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        1344,
-        -16
+        1980,
+        0
       ],
       "id": "5f955972-6d96-4e57-ac8d-3bd1e095ac78",
       "name": "Build Response"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"rejected\", \"error\": String($json.error?.message ?? $json.error ?? 'invalid lead').split(' [line ')[0] } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        440,
+        220
+      ],
+      "id": "b7e2c1a0-4d3f-4a51-9b9e-0a1f2c3d4e5f",
+      "name": "Respond Rejected"
+    },
+    {
+      "id": "d1e2f3a4-0001-4000-8000-00000000d001",
+      "name": "Find Duplicate",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "IovQ1D23vQT0kMxy",
+          "name": "Notion account"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "getAll",
+        "databaseId": {
+          "__rl": true,
+          "value": "42fb4264-f383-8049-a29c-f47e4e829a34",
+          "mode": "id"
+        },
+        "limit": 1,
+        "simple": false,
+        "filterType": "manual",
+        "matchType": "allFilters",
+        "filters": {
+          "conditions": [
+            {
+              "key": "Address|title",
+              "condition": "equals",
+              "titleValue": "={{ $json.address }}"
+            },
+            {
+              "key": "City/State|rich_text",
+              "condition": "equals",
+              "richTextValue": "={{ $json.city }}, {{ $json.state }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d1e2f3a4-0002-4000-8000-00000000d002",
+      "name": "Is Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d1e2f3a4-0003-4000-8000-00000000d003",
+              "leftValue": "={{ !!$json.id && $('Webhook').first().json.body?.force !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d1e2f3a4-0004-4000-8000-00000000d004",
+      "name": "Respond Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        880,
+        -200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "options": {
+          "responseCode": 200
+        },
+        "responseBody": "={{ { \"status\": \"duplicate\", \"address\": $('Call WF1').first().json.address, \"existingRunId\": $json.properties?.['Run ID']?.rich_text?.[0]?.plain_text ?? null, \"existingPage\": $json.url ?? null, \"message\": \"Lead already in Deal Pipeline. Resend with force=true to re-underwrite.\" } }}"
+      }
+    },
+    {
+      "id": "d1e2f3a4-0005-4000-8000-00000000d005",
+      "name": "Restore Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Pass the validated lead (not the Notion lookup result) on to enrichment\nreturn [{ json: $('Call WF1').first().json }];"
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Lead intake orchestrator\nWebhook (header token) → **validate** → **dedup** → enrich → underwrite → AI strategy → Notion.\n\n- Cheap checks (validation, dedup) run **before** any paid API call\n- Each stage is a sub-workflow: testable and replaceable on its own\n- A Notion outage never loses the result: caller gets `savedToNotion: false`",
+        "width": 620,
+        "height": 220,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -460
+      ],
+      "id": "5e1c0a00-0000-4000-8000-000000000001",
+      "name": "Note: Overview"
+    },
+    {
+      "parameters": {
+        "content": "### Responses\n- **400** rejected + reasons\n- **200** duplicate + link to existing page (`force: true` overrides)\n- **200** received + scores + risk flags",
+        "width": 520,
+        "height": 180,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1020,
+        -460
+      ],
+      "id": "5e1c0a00-0000-4000-8000-000000000002",
+      "name": "Note: Responses"
     }
   ],
   "pinData": {},
@@ -237,7 +418,7 @@
         ]
       ]
     },
-    "Respond to Webhook": {
+    "Respond Received": {
       "main": [
         []
       ]
@@ -257,7 +438,14 @@
       "main": [
         [
           {
-            "node": "Call WF2",
+            "node": "Find Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Rejected",
             "type": "main",
             "index": 0
           }
@@ -301,7 +489,47 @@
       "main": [
         [
           {
-            "node": "Respond to Webhook",
+            "node": "Respond Received",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Duplicate": {
+      "main": [
+        [
+          {
+            "node": "Is Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Respond Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Restore Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Lead": {
+      "main": [
+        [
+          {
+            "node": "Call WF2",
             "type": "main",
             "index": 0
           }
@@ -314,7 +542,7 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "6c5a597f-5cc5-45e7-83fe-3012a47a5fef",
+  "versionId": "87a8555f-dff9-4b18-8d4c-98691473ba0b",
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": "e39104d870cd5e804818004105f111ac13a666821137b622260ccc9b3d211ffb"

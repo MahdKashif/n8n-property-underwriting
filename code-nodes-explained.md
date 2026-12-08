@@ -24,7 +24,7 @@ Code nodes are the **business logic layer** of the project. HTTP/Notion nodes fe
 
 **Node name:** `Validate`  
 **Mode:** Run Once for Each Item  
-**Workflow:** `WF#1 - Validate & Normalize`
+**Workflow:** `WF1 - Validate & Normalize`
 
 ### What the code does
 
@@ -101,7 +101,7 @@ return {
 
 **Node name:** `Parse FIPS`  
 **Mode:** Run Once for Each Item  
-**Workflow:** `WF#2 - Enrich (Census)`
+**Workflow:** `WF2 - Enrich (Census)`
 
 ### What the code does
 
@@ -143,7 +143,7 @@ return {
 
 **Node name:** `Shape Enrichment`  
 **Mode:** Run Once for All Items  
-**Workflow:** `WF#2 - Enrich (Census)` — TRUE branch after ACS succeeds
+**Workflow:** `WF2 - Enrich (Census)` — TRUE branch after ACS succeeds
 
 ### What the code does
 
@@ -201,7 +201,7 @@ return [{
 
 **Node name:** `Enrichment Fallback`  
 **Mode:** Run Once for Each Item  
-**Workflow:** `WF#2` — FALSE branch (address did not geocode)
+**Workflow:** `WF2` — FALSE branch (address did not geocode) **and** the Geocode node's error output (Census geocoder down)
 
 ### What the code does
 
@@ -215,9 +215,10 @@ return [{
 - We need a **deterministic, documented fallback object** — not an empty failure.
 - Same **schema** as `Shape Enrichment` so WF3/WF4/WF5 need no extra branches.
 - A short Code node is simpler than multiple Set nodes for many null fields.
+- Uses `.first()` rather than `.item` because it is also reached from the Geocode error output, where item pairing back to `Lead In` is not guaranteed. WF2 always processes exactly one lead, so `.first()` is safe.
 
 ```javascript
-const lead = $('Lead In').item.json;
+const lead = $('Lead In').first().json;
 return {
   json: {
     ...lead,
@@ -236,7 +237,7 @@ return {
 
 **Node name:** `ACS Fallback`  
 **Mode:** Run Once for Each Item  
-**Workflow:** `WF#2` — error output from ACS node (geocode OK, ACS API failed)
+**Workflow:** `WF2` — error output from ACS node (geocode OK, ACS API failed)
 
 ### What the code does
 
@@ -275,37 +276,48 @@ return {
 
 **Node name:** `Underwrite`  
 **Mode:** Run Once for Each Item  
-**Workflow:** `WF#3 - Math Engine`
+**Workflow:** `WF3 - Math Engine`
 
 ### What the code does
 
-1. **Assumptions object `A`** — Down payment %, interest rate, term, assignment fee, 70% rule, post-repair uplift (saved on the deal for audit).
-2. **Repair estimate** — Base $/sqft by condition (`good`/`fair`/`poor`), plus age bump, × sqft.
-3. **ARV** — Average of regional median home value (if present) and asking × uplift factor.
-4. **ARV confidence** — `High` / `Medium` / `Low` based on enrichment quality and whether regional median exists.
-5. **MAO (max offer)** — `ARV × 70% − repairs`, floored at 0.
-6. **Assignment offer** — MAO minus assignment fee.
-7. **Mortgage** — Loan amount and monthly P&I from standard amortization formula.
-8. **Deal score** — Heuristic 0–100 from spread between MAO and asking; reduced if ARV confidence is Low.
+1. **Assumptions object `A`** — down payment, rate, term, assignment fee, 70% rule, outlier ratio and score cap. Saved on every deal for audit.
+2. **Repair estimate** — base $/sqft by condition (`good`/`fair`/`poor`) plus an age bump, × sqft.
+3. **ARV from market data only** — the Census tract median home value. The seller's asking price is **never** an input when market data exists.
+4. **Outlier check** — if the tract median is more than 3× the asking price, the house is probably not typical for the tract (e.g. a small old house in an expensive downtown tract). Confidence drops to Medium and a risk flag is added.
+5. **No-data placeholder** — without Census data, ARV = asking × 1.15, confidence Low, with a risk flag saying so.
+6. **MAO** — `ARV × 70% − repairs`, floored at 0 (flagged as "no viable offer").
+7. **Assignment offer and mortgage** — MAO minus fee; standard amortization on the acquisition price.
+8. **Deal score** — 50 ± the spread between MAO and asking. Low confidence × 0.8, and **only a High-confidence ARV can score above 70**.
 
 ### Why code was needed
 
-- **Project requirement:** money math must be deterministic and auditable — not delegated to AI.
-- Multiple interdependent formulas (repair → ARV → MAO → mortgage → score) in one pass.
-- Condition/age tables and confidence rules are easier to read and change in one script.
-- `assumptions` bundled in output documents what was used for each deal.
+- **Money math must be deterministic and auditable** — never delegated to AI.
+- Interdependent formulas (repairs → ARV → MAO → mortgage → score) in one pass.
+- `arvBasis`, `riskFlags` and `assumptions` travel with the deal, so a human (and the AI strategy step) can see *why* a number is what it is.
+
+### Design decisions in this node
+
+| Decision | Why |
+|---|---|
+| ARV ignores asking price | The original version averaged in `asking × 1.15`, which meant a higher asking price raised our own max offer — circular. |
+| Outlier threshold 3× (not 2×) | Real wholesale purchases happen at ~50–65% of ARV (ratio 1.5–2×). A 2× threshold flagged genuinely good deals. |
+| Score cap of 70 for non-High ARV | An unverified valuation should never produce a "buy" signal; we would rather miss a deal than overpay. |
+| `maxOffer != null`, not truthy | An MAO of 0 is a real (terrible) result and must score low, not fall back to a neutral 50. |
 
 ```javascript
-// WF3 - Investment Math Engine
+// WF3 - Investment Math Engine (deterministic: no AI touches these numbers)
 const lead = $input.item.json;
 
+// --- configurable assumptions (stored with the deal for auditability) ---
 const A = {
-  downPct: 0.20,
-  annualRate: 0.07,
+  downPct: 0.20,          // 20% down payment
+  annualRate: 0.07,       // 7% mortgage interest
   termYears: 30,
-  assignmentFee: 10000,
-  arvRule: 0.70,
-  postRepairUplift: 1.15
+  assignmentFee: 10000,   // wholesaler assignment fee
+  arvRule: 0.70,          // the 70% rule
+  postRepairUplift: 1.15, // ONLY used when no market data exists (placeholder ARV)
+  arvOutlierRatio: 3.0,   // tract median > 3x asking => probably not a typical tract home (normal wholesale buys are ~50-65% of ARV)
+  maxScoreUnverified: 70  // only a High-confidence ARV may score above this
 };
 
 const sqft   = Number(lead.sqft) || 0;
@@ -313,30 +325,43 @@ const age    = Number(lead.propertyAgeYears) || 0;
 const cond   = (lead.condition || 'unknown').toLowerCase();
 const asking = Number(lead.askingPrice) || 0;
 const regionMedian = Number(lead.medianHomeValue) || null;
+const riskFlags = [];
 
+// --- repair estimate: $/sqft by condition, bumped by age ---
 const baseRate = ({ good: 15, fair: 35, poor: 65, unknown: 35 })[cond] ?? 35;
 const ageBump  = age > 50 ? 15 : age > 30 ? 8 : age > 15 ? 4 : 0;
 const repairRatePerSqft = baseRate + ageBump;
 const repairEstimate = Math.round(sqft * repairRatePerSqft);
+if (cond === 'unknown') riskFlags.push('Condition not provided - repair estimate assumes fair');
 
-const arvInputs = [];
-if (regionMedian) arvInputs.push(regionMedian);
-if (asking) arvInputs.push(Math.round(asking * A.postRepairUplift));
-const arvEstimate = arvInputs.length
-  ? Math.round(arvInputs.reduce((a, b) => a + b, 0) / arvInputs.length)
-  : null;
+// --- ARV: market data only. The seller's asking price must never inflate the valuation ---
+let arvEstimate = null, arvConfidence = 'Low', arvBasis = 'No data';
+if (regionMedian) {
+  arvEstimate = regionMedian;
+  arvBasis = 'Census ACS 5-year median home value for the tract';
+  arvConfidence = lead.enrichmentConfidence === 'high' ? 'High' : 'Medium';
+  const ratio = asking ? regionMedian / asking : null;
+  if (ratio && ratio > A.arvOutlierRatio) {
+    arvConfidence = 'Medium';
+    riskFlags.push(`Tract median is ${ratio.toFixed(1)}x asking - this house is likely not typical for the tract; verify ARV with sold comps`);
+  }
+} else if (asking) {
+  arvEstimate = Math.round(asking * A.postRepairUplift);
+  arvBasis = 'No market data - placeholder of asking price +15%';
+  riskFlags.push(lead.enrichmentNote || 'No Census market data - ARV is a placeholder');
+}
 
-const arvConfidence = !arvEstimate ? 'Low'
-  : (regionMedian && lead.enrichmentConfidence === 'high') ? 'High'
-  : regionMedian ? 'Medium' : 'Low';
-
-const maxOffer = arvEstimate
+// --- Maximum Allowable Offer (70% rule) ---
+const maxOffer = arvEstimate != null
   ? Math.max(0, Math.round(arvEstimate * A.arvRule - repairEstimate))
   : null;
+if (maxOffer === 0) riskFlags.push('Repairs exceed 70% of ARV - no viable offer');
 
+// --- assignment / wholesale offer ---
 const assignmentOffer = maxOffer != null ? Math.max(0, maxOffer - A.assignmentFee) : null;
 
-const purchase   = maxOffer || asking || 0;
+// --- mortgage metrics on the acquisition price (MAO, or asking if MAO unavailable) ---
+const purchase   = maxOffer > 0 ? maxOffer : asking;
 const loanAmount = Math.round(purchase * (1 - A.downPct));
 const mr = A.annualRate / 12;
 const n  = A.termYears * 12;
@@ -344,12 +369,14 @@ const monthlyPI = loanAmount > 0
   ? Math.round(loanAmount * (mr * Math.pow(1 + mr, n)) / (Math.pow(1 + mr, n) - 1))
   : 0;
 
+// --- deal score (0-100): spread between what we can pay and what they ask ---
 let dealScore = 50;
-if (asking && maxOffer) {
+if (asking && maxOffer != null) {           // != null: an MAO of 0 is a real (terrible) result
   const spreadPct = (maxOffer - asking) / asking;
   dealScore = Math.round(50 + spreadPct * 120);
 }
 if (arvConfidence === 'Low') dealScore = Math.round(dealScore * 0.8);
+if (arvConfidence !== 'High') dealScore = Math.min(dealScore, A.maxScoreUnverified);
 dealScore = Math.max(0, Math.min(100, dealScore));
 
 return {
@@ -359,6 +386,8 @@ return {
     repairEstimate,
     arvEstimate,
     arvConfidence,
+    arvBasis,
+    riskFlags,
     maxOffer,
     assignmentOffer,
     loanAmount,
@@ -367,6 +396,7 @@ return {
     assumptions: A,
   },
 };
+
 ```
 
 ---
@@ -375,7 +405,7 @@ return {
 
 **Node name:** `Parse Strategy`  
 **Mode:** Run Once for Each Item  
-**Workflow:** `WF#4 - AI Strategy`
+**Workflow:** `WF4 - AI Strategy`
 
 ### What the code does
 
@@ -391,6 +421,8 @@ return {
 - **Reliability requirement:** a deal must always be fileable even if AI is down, rate-limited, or returns malformed JSON.
 - Fallback text is built from **deterministic deal numbers** (ARV, MAO, address) — appropriate in Code, not in the HTTP node.
 - Merging `strategy` onto the full lead preserves all fields for Notion.
+
+The `Gemini Strategy` HTTP node that feeds this code uses `responseSchema` (structured output), sends the key as an `x-goog-api-key` header from an n8n credential (never in the URL), passes WF3's `riskFlags` into the prompt, and instructs the model to use only the figures provided. Its `onError` is set to continue, so a failed call reaches this node and takes the template path. This was verified live with an invalid key: the deal was still filed, with `Strategy source: fallback-template`.
 
 ```javascript
 const lead = $('Math In').first().json;
@@ -429,9 +461,31 @@ return { json: { ...lead, strategy: s } };
 
 ---
 
+## WF0 — Restore Lead
+
+**Node name:** `Restore Lead`  
+**Mode:** Run Once for All Items  
+**Workflow:** `WF0 - Orchestrator` — FALSE branch of `Is Duplicate?`
+
+### What the code does
+
+Re-emits the validated lead from `Call WF1` so that `Call WF2` receives the lead, not the Notion lookup result from `Find Duplicate`.
+
+### Why code was needed
+
+- `Find Duplicate` (Notion get-many, `alwaysOutputData`) replaces the item with the Notion search result (or an empty object). Downstream workflows need the original lead.
+- One line of Code is clearer than a Set node that re-maps every lead field.
+
+```javascript
+// Pass the validated lead (not the Notion lookup result) on to enrichment
+return [{ json: $('Call WF1').first().json }];
+```
+
+---
+
 ## WF5 — Notion Writer (no Code node)
 
-**Workflow:** `WF#5 - Notion Writer`
+**Workflow:** `WF5 - Notion Writer`
 
 WF5 uses the **Notion** node only — expressions map `$json` fields to database properties and page blocks. No custom JavaScript.
 
@@ -448,8 +502,9 @@ WF5 uses the **Notion** node only — expressions map `$json` fields to database
 | WF2 | `Shape Enrichment` | ACS rows → metrics | Two-item table parse, sentinel filter |
 | WF2 | `Enrichment Fallback` | No geocode safe exit | Uniform null schema + note |
 | WF2 | `ACS Fallback` | ACS error safe exit | Same schema, keep FIPS, no crash |
-| WF3 | `Underwrite` | All financial math | Formulas, audit assumptions, no AI |
+| WF3 | `Underwrite` | All financial math + risk flags | Formulas, audit assumptions, no AI |
 | WF4 | `Parse Strategy` | AI JSON + template fallback | Parse HTTP, try/catch, always output strategy |
+| WF0 | `Restore Lead` | Hand lead to WF2 after dedup check | Notion lookup replaces the item |
 | WF5 | — | Notion create | Native node sufficient |
 
 ---

@@ -1,9 +1,9 @@
 {
-  "name": "WF#3 - Math Engine",
+  "name": "WF3 - Math Engine",
   "nodes": [
     {
       "parameters": {
-        "jsCode": "// WF3 - Investment Math Engine\nconst lead = $input.item.json;\n\n// --- configurable assumptions (stored with the deal for auditability) ---\nconst A = {\n  downPct: 0.20,         // 20% down payment\n  annualRate: 0.07,      // 7% mortgage interest\n  termYears: 30,\n  assignmentFee: 10000,  // wholesaler assignment fee\n  arvRule: 0.70,         // the 70% rule\n  postRepairUplift: 1.15 // assumed value lift after repairs\n};\n\nconst sqft   = Number(lead.sqft) || 0;\nconst age    = Number(lead.propertyAgeYears) || 0;\nconst cond   = (lead.condition || 'unknown').toLowerCase();\nconst asking = Number(lead.askingPrice) || 0;\nconst regionMedian = Number(lead.medianHomeValue) || null;\n\n// --- repair estimate: $/sqft by condition, bumped by age ---\nconst baseRate = ({ good: 15, fair: 35, poor: 65, unknown: 35 })[cond] ?? 35;\nconst ageBump  = age > 50 ? 15 : age > 30 ? 8 : age > 15 ? 4 : 0;\nconst repairRatePerSqft = baseRate + ageBump;\nconst repairEstimate = Math.round(sqft * repairRatePerSqft);\n\n// --- ARV: blend area median home value with an asking-based estimate ---\nconst arvInputs = [];\nif (regionMedian) arvInputs.push(regionMedian);\nif (asking) arvInputs.push(Math.round(asking * A.postRepairUplift));\nconst arvEstimate = arvInputs.length\n  ? Math.round(arvInputs.reduce((a, b) => a + b, 0) / arvInputs.length)\n  : null;\n\n// confidence: depends on whether we had real regional data\nconst arvConfidence = !arvEstimate ? 'Low'\n  : (regionMedian && lead.enrichmentConfidence === 'high') ? 'High'\n  : regionMedian ? 'Medium' : 'Low';\n\n// --- Maximum Allowable Offer (70% rule) ---\nconst maxOffer = arvEstimate\n  ? Math.max(0, Math.round(arvEstimate * A.arvRule - repairEstimate))\n  : null;\n\n// --- assignment / wholesale offer ---\nconst assignmentOffer = maxOffer != null ? Math.max(0, maxOffer - A.assignmentFee) : null;\n\n// --- mortgage metrics (on the acquisition price = maxOffer, fallback asking) ---\nconst purchase   = maxOffer || asking || 0;\nconst loanAmount = Math.round(purchase * (1 - A.downPct));\nconst mr = A.annualRate / 12;\nconst n  = A.termYears * 12;\nconst monthlyPI = loanAmount > 0\n  ? Math.round(loanAmount * (mr * Math.pow(1 + mr, n)) / (Math.pow(1 + mr, n) - 1))\n  : 0;\n\n// --- deal score (0-100), simple heuristic ---\nlet dealScore = 50;\nif (asking && maxOffer) {\n  const spreadPct = (maxOffer - asking) / asking; // >0 = our max exceeds asking (room to deal)\n  dealScore = Math.round(50 + spreadPct * 120);\n}\nif (arvConfidence === 'Low') dealScore = Math.round(dealScore * 0.8);\ndealScore = Math.max(0, Math.min(100, dealScore));\n\nreturn {\n  json: {\n    ...lead,\n    repairRatePerSqft,\n    repairEstimate,\n    arvEstimate,\n    arvConfidence,\n    maxOffer,\n    assignmentOffer,\n    loanAmount,\n    monthlyPI,\n    dealScore,\n    assumptions: A,\n  },\n};"
+        "jsCode": "// WF3 - Investment Math Engine (deterministic: no AI touches these numbers)\nconst lead = $input.item.json;\n\n// --- configurable assumptions (stored with the deal for auditability) ---\nconst A = {\n  downPct: 0.20,          // 20% down payment\n  annualRate: 0.07,       // 7% mortgage interest\n  termYears: 30,\n  assignmentFee: 10000,   // wholesaler assignment fee\n  arvRule: 0.70,          // the 70% rule\n  postRepairUplift: 1.15, // ONLY used when no market data exists (placeholder ARV)\n  arvOutlierRatio: 3.0,   // tract median > 3x asking => probably not a typical tract home (normal wholesale buys are ~50-65% of ARV)\n  maxScoreUnverified: 70  // only a High-confidence ARV may score above this\n};\n\nconst sqft   = Number(lead.sqft) || 0;\nconst age    = Number(lead.propertyAgeYears) || 0;\nconst cond   = (lead.condition || 'unknown').toLowerCase();\nconst asking = Number(lead.askingPrice) || 0;\nconst regionMedian = Number(lead.medianHomeValue) || null;\nconst riskFlags = [];\n\n// --- repair estimate: $/sqft by condition, bumped by age ---\nconst baseRate = ({ good: 15, fair: 35, poor: 65, unknown: 35 })[cond] ?? 35;\nconst ageBump  = age > 50 ? 15 : age > 30 ? 8 : age > 15 ? 4 : 0;\nconst repairRatePerSqft = baseRate + ageBump;\nconst repairEstimate = Math.round(sqft * repairRatePerSqft);\nif (cond === 'unknown') riskFlags.push('Condition not provided - repair estimate assumes fair');\n\n// --- ARV: market data only. The seller's asking price must never inflate the valuation ---\nlet arvEstimate = null, arvConfidence = 'Low', arvBasis = 'No data';\nif (regionMedian) {\n  arvEstimate = regionMedian;\n  arvBasis = 'Census ACS 5-year median home value for the tract';\n  arvConfidence = lead.enrichmentConfidence === 'high' ? 'High' : 'Medium';\n  const ratio = asking ? regionMedian / asking : null;\n  if (ratio && ratio > A.arvOutlierRatio) {\n    arvConfidence = 'Medium';\n    riskFlags.push(`Tract median is ${ratio.toFixed(1)}x asking - this house is likely not typical for the tract; verify ARV with sold comps`);\n  }\n} else if (asking) {\n  arvEstimate = Math.round(asking * A.postRepairUplift);\n  arvBasis = 'No market data - placeholder of asking price +15%';\n  riskFlags.push(lead.enrichmentNote || 'No Census market data - ARV is a placeholder');\n}\n\n// --- Maximum Allowable Offer (70% rule) ---\nconst maxOffer = arvEstimate != null\n  ? Math.max(0, Math.round(arvEstimate * A.arvRule - repairEstimate))\n  : null;\nif (maxOffer === 0) riskFlags.push('Repairs exceed 70% of ARV - no viable offer');\n\n// --- assignment / wholesale offer ---\nconst assignmentOffer = maxOffer != null ? Math.max(0, maxOffer - A.assignmentFee) : null;\n\n// --- mortgage metrics on the acquisition price (MAO, or asking if MAO unavailable) ---\nconst purchase   = maxOffer > 0 ? maxOffer : asking;\nconst loanAmount = Math.round(purchase * (1 - A.downPct));\nconst mr = A.annualRate / 12;\nconst n  = A.termYears * 12;\nconst monthlyPI = loanAmount > 0\n  ? Math.round(loanAmount * (mr * Math.pow(1 + mr, n)) / (Math.pow(1 + mr, n) - 1))\n  : 0;\n\n// --- deal score (0-100): spread between what we can pay and what they ask ---\nlet dealScore = 50;\nif (asking && maxOffer != null) {           // != null: an MAO of 0 is a real (terrible) result\n  const spreadPct = (maxOffer - asking) / asking;\n  dealScore = Math.round(50 + spreadPct * 120);\n}\nif (arvConfidence === 'Low') dealScore = Math.round(dealScore * 0.8);\nif (arvConfidence !== 'High') dealScore = Math.min(dealScore, A.maxScoreUnverified);\ndealScore = Math.max(0, Math.min(100, dealScore));\n\nreturn {\n  json: {\n    ...lead,\n    repairRatePerSqft,\n    repairEstimate,\n    arvEstimate,\n    arvConfidence,\n    arvBasis,\n    riskFlags,\n    maxOffer,\n    assignmentOffer,\n    loanAmount,\n    monthlyPI,\n    dealScore,\n    assumptions: A,\n  },\n};\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -12,7 +12,7 @@
         0
       ],
       "id": "d146f6ad-e955-4219-a72b-c0d9f896fc45",
-      "name": "Code in JavaScript"
+      "name": "Underwrite"
     },
     {
       "parameters": {
@@ -25,16 +25,32 @@
         -144
       ],
       "id": "48d49671-9a78-4692-a74b-27cc2f34dc75",
-      "name": "Lead In"
+      "name": "Math In"
+    },
+    {
+      "parameters": {
+        "content": "## Deterministic money math, no AI\n- ARV comes from the Census tract median, **never from the asking price** (no circularity)\n- Median > 3× asking → risk flag, confidence Medium\n- Only a **High**-confidence ARV can score above 70\n- Assumptions are stored on every deal for audit",
+        "width": 560,
+        "height": 220,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -200,
+        -420
+      ],
+      "id": "5e1c0a00-0000-4000-8000-000000000004",
+      "name": "Note: Math"
     }
   ],
   "pinData": {},
   "connections": {
-    "Lead In": {
+    "Math In": {
       "main": [
         [
           {
-            "node": "Code in JavaScript",
+            "node": "Underwrite",
             "type": "main",
             "index": 0
           }
@@ -47,7 +63,7 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "1896ed51-3328-4350-81f2-cef5303023b0",
+  "versionId": "ba5e6155-53ff-4e36-93c6-51603dcfc4f2",
   "meta": {
     "instanceId": "e39104d870cd5e804818004105f111ac13a666821137b622260ccc9b3d211ffb"
   },

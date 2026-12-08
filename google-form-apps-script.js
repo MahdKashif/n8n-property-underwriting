@@ -1,6 +1,6 @@
 // Google Form → n8n webhook (paste in Form → Extensions → Apps Script)
-const WEBHOOK_URL = 'https://YOUR-NGROK-URL/webhook/YOUR-WEBHOOK-PATH';
-const SECRET = ''; // set when Header Auth enabled
+const WEBHOOK_URL = 'https://YOUR-NGROK-URL/webhook/lead-intake';
+const SECRET = 'YOUR_WEBHOOK_TOKEN'; // required: must match the "Lead intake token" credential in n8n
 
 function getField(responses, title) {
   const want = title.trim().toLowerCase();

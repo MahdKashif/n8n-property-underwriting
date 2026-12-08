@@ -1,5 +1,5 @@
 {
-  "name": "WF#1 - Validate & Normalize",
+  "name": "WF1 - Validate & Normalize",
   "nodes": [
     {
       "parameters": {
@@ -12,7 +12,7 @@
         -240
       ],
       "id": "2ef0cdcf-221f-4bf4-9484-fca58b4051f6",
-      "name": "Code in JavaScript"
+      "name": "Validate"
     },
     {
       "parameters": {
@@ -34,7 +34,7 @@
       "main": [
         [
           {
-            "node": "Code in JavaScript",
+            "node": "Validate",
             "type": "main",
             "index": 0
           }
@@ -47,7 +47,7 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "c57500f9-5da0-4ec1-8b96-52006f427f28",
+  "versionId": "92108126-635b-4bfb-a2dd-c8095ad1e1ca",
   "meta": {
     "instanceId": "e39104d870cd5e804818004105f111ac13a666821137b622260ccc9b3d211ffb"
   },

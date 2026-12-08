@@ -1,15 +1,13 @@
 {
-  "name": "WF#5 - Notion Writer",
+  "name": "WF5 - Notion Writer",
   "nodes": [
     {
       "parameters": {
         "resource": "databasePage",
         "databaseId": {
           "__rl": true,
-          "value": "37bbddfd-30d4-802e-af73-d140c3ec889b",
-          "mode": "list",
-          "cachedResultName": "Deal Pipeline",
-          "cachedResultUrl": "https://app.notion.com/p/37bbddfd30d4802eaf73d140c3ec889b"
+          "value": "42fb4264-f383-8049-a29c-f47e4e829a34",
+          "mode": "id"
         },
         "title": "={{ $json.address }}",
         "simple": "=",
@@ -69,6 +67,13 @@
           "blockValues": [
             {
               "type": "heading_2",
+              "textContent": "Underwriting Notes"
+            },
+            {
+              "textContent": "={{ 'ARV basis: ' + $json.arvBasis + '\\nRisk flags: ' + (($json.riskFlags || []).join('; ') || 'none') + '\\nAssumptions: ' + Math.round($json.assumptions.arvRule*100) + '% rule, $' + $json.assumptions.assignmentFee + ' assignment fee, ' + Math.round($json.assumptions.downPct*100) + '% down at ' + +($json.assumptions.annualRate*100).toFixed(2) + '% / ' + $json.assumptions.termYears + 'y\\nStrategy source: ' + $json.strategy.strategySource }}"
+            },
+            {
+              "type": "heading_2",
               "textContent": "Marketing Summary"
             },
             {
@@ -106,13 +111,16 @@
         0
       ],
       "id": "d1c8ab60-f10f-4149-8c9f-a39c2c663877",
-      "name": "Create a database page",
+      "name": "Create Deal Page",
       "credentials": {
         "notionApi": {
           "id": "IovQ1D23vQT0kMxy",
           "name": "Notion account"
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
     },
     {
       "parameters": {
@@ -125,16 +133,32 @@
         -224
       ],
       "id": "60aafc99-6bef-47a1-b7dc-c2aef2c6b046",
-      "name": "Lead In1"
+      "name": "Deal In"
+    },
+    {
+      "parameters": {
+        "content": "## Persist\nRetries 3×. If it still fails, WF0 returns the underwriting with `savedToNotion: false` instead of erroring.",
+        "width": 460,
+        "height": 160,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -200,
+        -320
+      ],
+      "id": "5e1c0a00-0000-4000-8000-000000000006",
+      "name": "Note: Notion"
     }
   ],
   "pinData": {},
   "connections": {
-    "Lead In1": {
+    "Deal In": {
       "main": [
         [
           {
-            "node": "Create a database page",
+            "node": "Create Deal Page",
             "type": "main",
             "index": 0
           }
@@ -147,7 +171,7 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "a90010cd-ccc3-4a93-b325-9929b1172fd1",
+  "versionId": "a2d084b2-48e5-4e60-82d3-5649ec886529",
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": "e39104d870cd5e804818004105f111ac13a666821137b622260ccc9b3d211ffb"
